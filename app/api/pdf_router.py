@@ -8,7 +8,7 @@ a matching service in /app/services/.
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, File, UploadFile, HTTPException, Form
+from fastapi import APIRouter, File, UploadFile, HTTPException, Form, Request
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
@@ -99,6 +99,7 @@ async def pdf_to_word(file: UploadFile = File(...)):
 
 @router.post("/api/pdf/apply-signature", response_model=ApiResponse)
 async def apply_signature(
+    request: Request,
     file: UploadFile = File(...),
     signature: UploadFile = File(...),
     page: int = Form(1),
@@ -153,6 +154,15 @@ async def apply_signature(
     output_path = output_dir / output_filename
 
     try:
+        # Extract optional coordinates manually if provided in the form data
+        form_data = await request.form()
+        x = float(form_data.get("x")) if form_data.get("x") else None
+        y = float(form_data.get("y")) if form_data.get("y") else None
+        width = float(form_data.get("width")) if form_data.get("width") else None
+        height = float(form_data.get("height")) if form_data.get("height") else None
+        preview_width = float(form_data.get("preview_width")) if form_data.get("preview_width") else None
+        preview_height = float(form_data.get("preview_height")) if form_data.get("preview_height") else None
+        
         apply_signature_to_pdf(
             input_pdf_path=input_pdf_path,
             output_pdf_path=output_path,
@@ -160,7 +170,13 @@ async def apply_signature(
             page_num=page,
             align_h=align_h,
             align_v=align_v,
-            size=size
+            size=size,
+            x=x,
+            y=y,
+            width=width,
+            height=height,
+            preview_width=preview_width,
+            preview_height=preview_height
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Gagal memproses PDF: {e}")
