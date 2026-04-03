@@ -8,12 +8,13 @@ a matching service in /app/services/.
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, File, UploadFile, HTTPException
+from fastapi import APIRouter, File, UploadFile, HTTPException, Form
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.schemas.pdf_schemas import ApiResponse, ConversionFileData
 from app.services.document_conversion_service import convert_pdf_to_word
+from app.services.pdf_sign_service import apply_signature_to_pdf
 from app.utils.file_storage_utils import ensure_dir, generate_unique_filename
 
 router = APIRouter()
@@ -92,3 +93,91 @@ async def pdf_to_word(file: UploadFile = File(...)):
             download_url=f"/files/output/{output_filename}",
         ),
     )
+
+
+# ── Apply Signature ───────────────────────────────────────────────────
+
+@router.post("/api/pdf/apply-signature", response_model=ApiResponse)
+async def apply_signature(
+    file: UploadFile = File(...),
+    signature: UploadFile = File(...),
+    page: int = Form(1),
+    align_h: str = Form("right"),
+    align_v: str = Form("bottom"),
+    size: str = Form("medium"),
+):
+    """
+    Accept one PDF and one Image, stamp the image onto the PDF page,
+    return file metadata for download.
+    """
+
+    if file.content_type not in ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="Hanya file PDF yang diizinkan untuk dokumen.",
+        )
+
+    # Allow images for signature
+    if signature.content_type not in ["image/png", "image/jpeg", "image/jpg", "image/webp"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Hanya file gambar (PNG/JPG/WEBP) yang diizinkan untuk tanda tangan.",
+        )
+
+    # Read file bytes
+    file_bytes = await file.read()
+    sig_bytes = await signature.read()
+
+    if not file_bytes or not sig_bytes:
+        raise HTTPException(status_code=400, detail="File atau signature tidak boleh kosong.")
+
+    # Storage paths
+    input_dir = settings.input_dir_path
+    output_dir = settings.output_dir_path
+    ensure_dir(input_dir)
+    ensure_dir(output_dir)
+
+    input_pdf_filename = generate_unique_filename("input", "pdf")
+    input_sig_filename = generate_unique_filename("sig", signature.filename.split('.')[-1] if '.' in signature.filename else 'png')
+    
+    input_pdf_path = input_dir / input_pdf_filename
+    input_sig_path = input_dir / input_sig_filename
+
+    try:
+        input_pdf_path.write_bytes(file_bytes)
+        input_sig_path.write_bytes(sig_bytes)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Gagal menyimpan file: {exc}")
+
+    output_filename = generate_unique_filename("signed", "pdf")
+    output_path = output_dir / output_filename
+
+    try:
+        apply_signature_to_pdf(
+            input_pdf_path=input_pdf_path,
+            output_pdf_path=output_path,
+            signature_image_path=input_sig_path,
+            page_num=page,
+            align_h=align_h,
+            align_v=align_v,
+            size=size
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Gagal memproses PDF: {e}")
+    finally:
+        # Clean up input files
+        try:
+            input_pdf_path.unlink(missing_ok=True)
+            input_sig_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return ApiResponse(
+        success=True,
+        message="Signature berhasil ditambahkan ke PDF",
+        data=ConversionFileData(
+            file_name=output_filename,
+            download_url=f"/files/output/{output_filename}",
+        ),
+    )
+
